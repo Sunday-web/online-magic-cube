@@ -67,6 +67,10 @@ function changed(done) {
 function act(name) {
   engine?.action(name)
 }
+function replay() {
+  close()
+  act('shuffle')
+}
 function close() {
   dialog.value.close()
   game.panel = ''
@@ -200,10 +204,7 @@ onBeforeUnmount(() => {
         <p>{{ time }}.{{ fraction }} · {{ game.steps }} 步</p>
         <button
           class="primary"
-          @click="
-            close()
-            act('shuffle')
-          "
+          @click="replay"
         >
           再来一局
         </button>
