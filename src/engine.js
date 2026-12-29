@@ -10,16 +10,14 @@ import {
   inverse,
   scramble,
 } from './model'
+import { cubeFromMoves, moveHistory } from './game-data'
 
 const V = T.Vector3,
   vectors = axes.map((_, i) => new V(...unit(i))),
   quarter = Math.PI / 2
-const colors = [
-  ['#ff761c', '#ff3341'],
-  ['#ffce10', '#e2eafa'],
-  ['#2374ff', '#00d994'],
-]
-export function mountCube(canvas, game, changed) {
+const faceKeys = ['r', 'l', 'u', 'd', 'f', 'b']
+
+export function mountCube(canvas, game, settings, progress, { changed, viewChanged, sound }) {
   const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true })
   const scene = new T.Scene(),
     camera = new T.OrthographicCamera(-3, 3, 3, -3, 0.1, 50)
@@ -31,7 +29,11 @@ export function mountCube(canvas, game, changed) {
   const home = new T.Quaternion().setFromEuler(
     new T.Euler(0.48, -0.64, 0, 'XYZ'),
   )
-  root.quaternion.copy(home)
+  const savedView = progress?.view
+  const validView = Array.isArray(savedView) && savedView.length === 4
+    && savedView.every(Number.isFinite) && Math.abs(Math.hypot(...savedView) - 1) < 0.01
+  if (validView) root.quaternion.fromArray(savedView).normalize()
+  else root.quaternion.copy(home)
   const light = new T.DirectionalLight(0xffffff, 1.65)
   light.position.set(-3, 7, 5)
   scene.add(light, new T.HemisphereLight(0xffffff, 0xdfe7ff, 2.1))
@@ -57,15 +59,22 @@ export function mountCube(canvas, game, changed) {
     curveSegments: 5,
   })
   const black = new T.MeshStandardMaterial({ color: 0x121929, roughness: 0.42 })
-  const paints = colors.map((pair) =>
-    pair.map((color) => new T.MeshStandardMaterial({ color, roughness: 0.39 })),
+  const paints = settings.colors.map(
+    (color) => new T.MeshStandardMaterial({ color, roughness: 0.39 }),
   )
-  let pieces = createCube()
+  let opening = progress?.opening ?? []
+  let moves = progress?.moves ?? []
+  let history = moveHistory(moves)
+  let challenge = progress?.challenge === true
+  let pieces = cubeFromMoves(opening, moves)
+  let playback
+  game.steps = history.length
+  game.undoable = game.running && history.length > 0
   const meshes = pieces.map(({ home }) => {
     const box = new T.Mesh(body, black)
     home.forEach((sign, i) => {
       if (!sign) return
-      const face = new T.Mesh(sticker, paints[i][+(sign > 0)])
+      const face = new T.Mesh(sticker, paints[i * 2 + +(sign > 0)])
       face.position.copy(vectors[i]).multiplyScalar(0.496 * sign)
       face.quaternion.setFromUnitVectors(
         vectors[2],
@@ -114,89 +123,150 @@ export function mountCube(canvas, game, changed) {
     zoom(scale)
   })
   observer.observe(canvas)
+  zoom(Number.isFinite(progress?.scale) ? progress.scale : 1)
   sync()
   let drag = null,
     tween,
     dead = false
-  const points = new Map(),
-    history = []
-  const blocked = () => game.busy || points.size || game.panel
+  const points = new Map()
+  const blocked = () => game.busy || game.replaying || points.size || game.panel
   function select({ axis, layer }) {
     pieces.forEach(({ pos }, i) => {
       if (pos[axis] === layer) pivot.add(meshes[i])
     })
   }
-  function animate(move, done, duration = 0.19) {
+  function animate(move, done, duration = 0.19, volume = 0.32) {
     game.busy = true
     const { axis, dir } = move
     select(move)
     tween = gsap.to(pivot.rotation, {
       [axes[axis]]: dir * quarter,
-      duration,
+      duration: duration / settings.speed,
       ease: 'power2.out',
       onUpdate: draw,
       onComplete() {
         if (dead) return
-        if (dir) rotate(pieces, move)
+        if (dir) {
+          rotate(pieces, move)
+          if (settings.sound) sound(volume)
+        }
         sync()
         game.busy = false
         done()
       },
     })
   }
+
   function report() {
+    game.steps = history.length
     game.undoable = history.length > 0
     changed(solved(pieces))
   }
+
   function turn(move) {
-    if (move.dir) {
-      if (!game.running && game.elapsed) {
-        history.length = 0
-        game.steps = 0
+    animate(move, () => {
+      if (!move.dir) return
+      if (game.finished || (!game.running && moves.length)) {
+        // Keep the cube's orientation when a new practice session starts.
+        opening = [...opening, ...history]
+        moves = []
+        history = []
+        challenge = false
+        game.finished = false
         game.elapsed = 0
       }
       history.push(move)
-      game.steps++
+      moves.push(move)
       game.running = true
-    }
-    animate(move, () => {
-      if (move.dir) report()
+      report()
     })
   }
+
   function clear() {
     pieces = createCube()
-    history.length = 0
+    opening = []
+    moves = []
+    history = []
+    challenge = false
     Object.assign(game, {
       steps: 0,
       running: false,
+      finished: false,
       undoable: false,
       elapsed: 0,
     })
     sync()
   }
+
+  function snapshot() {
+    return { opening, moves, challenge, view: root.quaternion.toArray(), scale }
+  }
+
+  function stopReplay() {
+    if (!playback) return
+    tween?.kill()
+    pieces = playback.pieces
+    playback = null
+    game.busy = false
+    sync()
+    game.replaying = null
+  }
+
+  function replay(recording) {
+    if (blocked() || !recording.moves.length) return
+    playback = { pieces }
+    game.replaying = { index: 0, total: recording.moves.length }
+    pieces = cubeFromMoves(recording.opening)
+    sync()
+
+    const next = () => {
+      const move = recording.moves[game.replaying.index]
+      if (!move) {
+        // Leave the last move visible briefly before returning to the live cube.
+        tween = gsap.delayedCall(0.7, stopReplay)
+        return
+      }
+      animate(move, () => {
+        game.replaying.index++
+        next()
+      }, 0.34)
+    }
+    next()
+  }
+
   function action(name) {
     if (blocked()) return
     if (name === 'reset') {
       clear()
       root.quaternion.copy(home)
       zoom(1)
+      changed()
     }
     if (name === 'view') {
       root.quaternion.copy(home)
       zoom(1)
+      viewChanged()
     }
-    if (name === 'in' || name === 'out')
+    if (name === 'in' || name === 'out') {
       zoom(scale + (name === 'in' ? 0.1 : -0.1))
-    if (name === 'undo' && history.length && game.running)
-      animate(inverse(history.pop()), () => {
-        game.steps--
+      viewChanged()
+    }
+    if (name === 'undo' && history.length && game.running) {
+      const move = { ...inverse(history.at(-1)), undo: true }
+      animate(move, () => {
+        history.pop()
+        moves.push(move)
         report()
       })
+    }
     if (name === 'shuffle') {
       clear()
-      const moves = scramble()
+      opening = scramble()
+      challenge = true
+      changed()
+      let index = 0
       const next = () => {
-        if (moves.length) animate(moves.shift(), next, 0.055)
+        if (index < opening.length) animate(opening[index++], next, 0.055, 0.1)
       }
       next()
     }
@@ -210,7 +280,7 @@ export function mountCube(canvas, game, changed) {
   const distance = () =>
     Math.max(1, [...points.values()][0].distanceTo([...points.values()][1]))
   on(canvas, 'pointerdown', (e) => {
-    if (game.busy || game.panel || e.button !== 0 || points.size >= 2) return
+    if (game.busy || game.replaying || game.panel || e.button !== 0 || points.size >= 2) return
     canvas.setPointerCapture(e.pointerId)
     points.set(e.pointerId, point(e))
     if (points.size === 2) {
@@ -295,38 +365,40 @@ export function mountCube(canvas, game, changed) {
             ? Math.sign(drag.angle)
             : 0,
       })
+    if (drag?.pinch || (drag && !drag.hit)) viewChanged()
     drag = null
   }
   for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
     on(canvas, event, release)
   on(canvas, 'wheel', (e) => {
     e.preventDefault()
-    if (!blocked()) zoom(scale * Math.exp(-e.deltaY * 0.001))
-  })
-  on(window, 'keydown', (e) => {
-    if (blocked() || e.repeat || e.altKey) return
-    const key = e.key.toUpperCase()
-    if (e.ctrlKey || e.metaKey) {
-      if (key === 'Z') {
-        e.preventDefault()
-        action('undo')
-      }
-      return
-    }
-    const idx = 'RLUDFB'.indexOf(key)
-    if (idx >= 0) {
-      const layer = idx % 2 ? -1 : 1
-      turn({ axis: idx >> 1, layer, dir: e.shiftKey ? layer : -layer })
+    if (!blocked()) {
+      zoom(scale * Math.exp(-e.deltaY * 0.001))
+      viewChanged()
     }
   })
+  function faceTurn(key, reverse) {
+    const idx = faceKeys.indexOf(key)
+    if (idx < 0 || blocked()) return
+    const layer = idx % 2 ? -1 : 1
+    turn({ axis: idx >> 1, layer, dir: reverse ? layer : -layer })
+  }
   return {
     action,
+    faceTurn,
+    replay,
+    stopReplay,
+    snapshot,
+    setColors(colors) {
+      paints.forEach((paint, i) => paint.color.set(colors[i]))
+      draw()
+    },
     destroy() {
       dead = true
       tween?.kill()
       abort.abort()
       observer.disconnect()
-      for (const obj of [black, ...paints.flat(), body, sticker, renderer])
+      for (const obj of [black, ...paints, body, sticker, renderer])
         obj.dispose()
     },
   }
