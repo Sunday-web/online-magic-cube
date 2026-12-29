@@ -2,7 +2,7 @@
 
 ## 目标与进度
 
-面向 PC 和手机浏览器的三阶魔方。第一阶段已完成，支持九个切片跟手旋转、松手吸附、自由视角、缩放、打乱、撤销、重置、计时、计步和还原检测。第二阶段已加入本地成绩和最佳统计、进度自动恢复、旋转音效、主题、配色、速度、快捷键、全屏、庆祝与回放。第三阶段加入自动求解、逐步教学、公式练习和自定义贴纸状态。尚未真机验收或部署公网。
+面向 PC 和手机浏览器的三阶魔方。第一阶段支持九个切片跟手旋转、松手吸附、自由视角、缩放、打乱、撤销、重置、计时、计步和还原检测。第二阶段加入本地成绩和最佳统计、进度自动恢复、旋转音效、主题、配色、速度、快捷键、全屏、庆祝与回放。第三阶段加入自动求解、逐步教学、公式练习和自定义贴纸状态。已发布到 GitHub Pages，手机真机验收待完成。[CubeFlow 公网站点](https://sunday-web.github.io/online-magic-cube/)
 
 ## 文件与业务约定
 
@@ -21,8 +21,14 @@
 - Vue 3 + JavaScript + Vite + Less，要求 WebGL 2。本机默认 Node 14 过旧，按 `.nvmrc` 使用 22.22.0。可在当前终端执行 `export PATH=/usr/local/n/versions/node/22.22.0/bin:$PATH`，再运行 `npm ci`、`npm run dev`。详见 `README.md`。
 - `npm test` 通过 8 项测试，覆盖转层、回放恢复、贴纸往返转换、状态校验、求解和公式练习。`npm run build` 通过，主 JS 约 692 KB，仍触发 Vite 体积警告。
 - 第一阶段已在 Chrome 验证鼠标和模拟触摸转层。第二阶段已用 Chromium 验证刷新续局、撤销、回放、设置保存、全屏、完成挑战入榜及手机横竖屏布局。第三阶段用 Chromium 验证了自定义录入和续局、教学前进和后退、公式反馈、自动求解及手机布局。仓库未包含浏览器自动化脚本。
-- `vite.config.js` 让开发和预览服务默认监听局域网。真机验收待办包括 iPhone Safari 和 Android Chrome 上的双指缩放、手势中断、横竖屏切换及求解流程。若采用 GitHub Pages 项目站点，先配置 Vite `base` 为 `/online-magic-cube/`，再验证资源路径和部署流程。
+- `vite.config.js` 让开发和预览服务默认监听局域网。真机验收待办包括 iPhone Safari 和 Android Chrome 上的双指缩放、手势中断、横竖屏切换及求解流程。
+
+## 公网部署与验证
+
+- 仓库 Pages 的发布来源为 **GitHub Actions**。推送到 `main` 会运行 [Deploy CubeFlow](.github/workflows/deploy.yml)，也可以在工作流页面通过 **Run workflow** 手动发布 `main`。[查看部署记录](https://github.com/Sunday-web/online-magic-cube/actions/workflows/deploy.yml)
+- 工作流根据 `.nvmrc` 安装 Node.js，通过 `npm ci` 安装锁定依赖，再执行 `npm run build -- --base=/online-magic-cube/`，将 `dist` 发布到 `github-pages` 环境。Pages 子路径由构建参数指定，本地开发和预览仍在根路径提供服务。
+- 首次部署使用提交 `2df4169`，公网首页返回 HTTP 200，浏览器中已验证转层和自动求解。后续部署可用相同操作检查主页面和求解 Worker 是否正常加载。[首次部署记录](https://github.com/Sunday-web/online-magic-cube/actions/runs/52476206967)
 
 ## Git 基线
 
-[Sunday-web/online-magic-cube](https://github.com/Sunday-web/online-magic-cube) 的 `main` 跟踪 `origin/main`。第三阶段开始前两者均为 `9431ad9`，包含第二阶段变更。第三阶段与局域网启动配置随同一提交交接。
+`main` 跟踪 `origin/main`。`8c50cd8` 包含第三阶段功能及局域网启动配置，`5c9d89f` 加入转法示例，`2df4169` 加入 Pages 部署工作流。[Sunday-web/online-magic-cube](https://github.com/Sunday-web/online-magic-cube)

@@ -2,6 +2,8 @@
 
 Vue 3、JavaScript、Vite、Less、Three.js 和 GSAP 实现的纯前端三阶魔方。需要支持 WebGL 2 的浏览器。
 
+在线体验 [CubeFlow 公网站点](https://sunday-web.github.io/online-magic-cube/)。
+
 ## 本地运行
 
 推荐 Node.js 22.22.0。安装依赖后启动 Vite。
@@ -16,6 +18,12 @@ npm run dev
 - `npm test` 覆盖转层、操作记录恢复、贴纸校验、自动求解和公式练习。
 - `npm run build` 生成 dist 目录，支持静态部署。
 - `npm run preview` 启动预览服务，请先运行 `npm run build`。
+
+## GitHub Pages 自动部署
+
+仓库的 **Settings → Pages → Source** 已设为 **GitHub Actions**。每次推送到 `main`，[Deploy CubeFlow](.github/workflows/deploy.yml) 都会按 `.nvmrc` 安装 Node.js，执行 `npm ci` 和 `npm run build -- --base=/online-magic-cube/`，然后将 `dist` 发布到 GitHub Pages。
+
+可在工作流页面查看每次部署的状态，也可通过 **Run workflow** 手动发布 `main`。[查看部署记录](https://github.com/Sunday-web/online-magic-cube/actions/workflows/deploy.yml)
 
 ## 操作
 
