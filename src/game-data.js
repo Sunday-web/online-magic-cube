@@ -1,4 +1,6 @@
 import { createCube, rotate, inverse } from './model.js'
+import { piecesFromFacelets } from './facelets.js'
+import { validateFacelets } from './cube-state.js'
 
 export const faces = ['左', '右', '下', '上', '后', '前']
 export const defaultSettings = {
@@ -64,12 +66,19 @@ export function moveHistory(moves) {
 }
 
 function isRecording(data) {
+  if (data?.base != null) {
+    try {
+      validateFacelets(data.base)
+    } catch {
+      return false
+    }
+  }
   return data && Array.isArray(data.opening) && data.opening.every(isMove)
     && Array.isArray(data.moves) && moveHistory(data.moves) !== null
 }
 
-export function cubeFromMoves(opening, moves = []) {
-  const cube = createCube()
+export function cubeFromMoves(opening, moves = [], base) {
+  const cube = base ? piecesFromFacelets(base) : createCube()
   for (const sequence of [opening, moves]) {
     for (const move of sequence) rotate(cube, move)
   }

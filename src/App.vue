@@ -2,11 +2,15 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import {
   CircleHelp, Shuffle, Undo2, RotateCcw, Plus, Minus, Scan, MousePointer2,
-  Hand, X, Trophy, Expand, Shrink, Settings2, History, Play, Square, Sun, Moon,
+  Hand, X, Trophy, Expand, Shrink, Settings2, History, Play, Square, Sun, Moon, Sparkles, ChevronLeft, ChevronRight,
 } from 'lucide-vue-next'
 import { mountCube } from './engine'
-import { defaultSettings, faces, loadProgress, loadScores, loadSettings, save } from './game-data'
+import { defaultSettings, faces, loadProgress, loadScores, loadSettings, moveHistory, save } from './game-data'
 import { turnSound } from './turn-sound'
+import { notationSteps } from './facelets'
+import { formulas } from './formulas'
+import { inverse } from './model'
+import CubeEditor from './CubeEditor.vue'
 
 const canvas = ref()
 const dialog = ref()
@@ -26,10 +30,18 @@ const game = reactive({
   busy: false,
   undoable: false,
   replaying: null,
+  guide: null,
+  practiceId: progress?.practiceId ?? '',
   panel: '',
 })
 const hasRecording = ref(false)
 const audio = turnSound()
+const editorInitial = ref('')
+const advancedMessage = ref('')
+const activeFormula = computed(() => formulas.find(({ id }) => id === game.practiceId))
+const formulaCheck = ref(null)
+const guideStep = computed(() => game.guide?.steps[game.guide.index])
+let worker
 let engine, start, interval, viewTimer, autosave
 
 const pad = (n) => String(n).padStart(2, '0')
@@ -59,7 +71,7 @@ function tick() {
   game.elapsed = performance.now() - start
 }
 watch(
-  () => game.running && !game.replaying,
+  () => game.running && !game.replaying && !game.guide,
   (active) => {
     clearInterval(interval)
     if (active) {
@@ -75,10 +87,11 @@ watch(() => [...settings.colors], (colors) => engine?.setColors(colors))
 function saveProgress() {
   if (!engine) return
   clearTimeout(viewTimer)
-  if (game.running && !game.replaying) tick()
+  if (game.running && !game.replaying && !game.guide) tick()
   save('progress', {
     ...engine.snapshot(),
     elapsed: game.elapsed,
+    practiceId: game.practiceId,
     status: game.running ? 'running' : game.finished ? 'finished' : 'ready',
   })
 }
@@ -93,13 +106,15 @@ function panel(name) {
 function changed(done) {
   const recording = engine.snapshot()
   hasRecording.value = recording.moves.length > 0
-  if (done) {
+  checkFormula(recording.moves)
+  if (done && (!activeFormula.value || formulaCheck.value?.complete)) {
     tick()
     game.running = false
     game.undoable = false
     game.finished = game.steps > 0
-    if (game.finished) {
+    if (game.finished && !recording.assisted) {
       scores.value.push({
+        base: recording.base,
         opening: recording.opening,
         moves: recording.moves,
         challenge: recording.challenge,
@@ -108,8 +123,8 @@ function changed(done) {
         elapsed: game.elapsed,
       })
       save('scores', scores.value)
-      panel('完成还原')
-    } else {
+      panel(formulaCheck.value?.complete ? '公式练习完成' : '完成还原')
+    } else if (!game.finished) {
       game.elapsed = 0
     }
   }
@@ -119,11 +134,15 @@ function act(name) {
   engine?.action(name)
 }
 function newGame() {
+  if (game.panel === '公式练习完成' && activeFormula.value) {
+    startPractice(activeFormula.value)
+    return
+  }
   close()
   act('shuffle')
 }
 async function playRecording(recording = engine?.snapshot()) {
-  if (!engine || !recording?.moves.length || game.busy || game.replaying) return
+  if (!engine || !recording?.moves.length || game.busy || game.replaying || game.guide) return
   saveProgress()
   if (dialog.value.open) close()
   engine.replay(recording)
@@ -139,6 +158,122 @@ function close() {
 }
 function closed() {
   if (!dialog.value.open) game.panel = ''
+}
+function openAdvanced() {
+  if (engine.isDragging()) return
+  advancedMessage.value = ''
+  panel('高级功能')
+}
+
+function editPosition() {
+  editorInitial.value = engine.facelets()
+  panel('自定义魔方状态')
+}
+function applyPosition(facelets) {
+  close()
+  engine.loadPosition({ facelets })
+}
+
+function startPractice(formula) {
+  const setup = formula.steps.flatMap((step) => step.moves).reverse().map(inverse)
+  close()
+  engine.loadPosition({ setup, practiceId: formula.id })
+}
+function checkFormula(moves) {
+  const formula = activeFormula.value
+  if (!formula) {
+    formulaCheck.value = null
+    return
+  }
+  const history = moveHistory(moves)
+  const expected = formula.steps
+  let index = 0
+  while (index < history.length && index < expected.length) {
+    const move = history[index]
+    const target = expected[index].moves[0]
+    if (move.axis !== target.axis || move.layer !== target.layer || move.dir !== target.dir) break
+    index++
+  }
+  formulaCheck.value = {
+    index,
+    wrong: index < history.length,
+    complete: index === expected.length && index === history.length,
+  }
+}
+
+function guideError(message) {
+  game.guide = null
+  advancedMessage.value = message
+  panel('高级功能')
+}
+function startSolution(mode) {
+  if (game.busy || engine.isDragging()) return
+  if (engine.isSolved()) {
+    advancedMessage.value = '当前魔方已经还原。'
+    return
+  }
+  saveProgress()
+  close()
+  game.guide = { mode, loading: true, steps: [], index: 0, stopping: false }
+  try {
+    worker ??= new Worker(new URL('./solver.worker.js', import.meta.url), { type: 'module' })
+    worker.onerror = () => {
+      if (!game.guide?.loading) return
+      worker?.terminate()
+      worker = null
+      guideError('求解器加载失败，请重试。')
+    }
+    worker.onmessage = ({ data }) => {
+      const guide = game.guide
+      if (!guide?.loading) return
+      if (data.error) {
+        guideError(data.error)
+        return
+      }
+      try {
+        guide.steps = notationSteps(data.algorithm)
+        if (!guide.steps.length) throw new Error()
+      } catch {
+        guideError('未能生成有效的还原步骤，请重试。')
+        return
+      }
+      guide.loading = false
+      if (guide.mode === 'auto') autoSolve(guide)
+    }
+    worker.postMessage(engine.facelets())
+  } catch {
+    worker?.terminate()
+    worker = null
+    guideError('求解器无法启动，请重试。')
+  }
+}
+async function autoSolve(guide) {
+  while (!guide.stopping && guide.index < guide.steps.length) {
+    await engine.guidedStep(guide.steps[guide.index], false)
+    guide.index++
+  }
+  if (guide.stopping) exitGuide()
+}
+async function teachStep(backward) {
+  const guide = game.guide
+  if (game.busy || !guide || guide.loading || guide.mode !== 'teaching') return
+  const step = guide.steps[guide.index - Number(backward)]
+  if (!step) return
+  await engine.guidedStep(step, backward)
+  guide.index += backward ? -1 : 1
+  if (guide.stopping) exitGuide()
+}
+function exitGuide() {
+  if (game.guide.loading) {
+    worker?.terminate()
+    worker = null
+  }
+  if (game.busy) {
+    game.guide.stopping = true
+    return
+  }
+  game.guide = null
+  saveProgress()
 }
 function screenChanged() {
   full.value = !!document.fullscreenElement
@@ -160,6 +295,13 @@ function shortcuts(event) {
     if (key === 'escape') {
       event.preventDefault()
       stopReplay()
+    }
+    return
+  }
+  if (game.guide) {
+    if (key === 'escape') {
+      event.preventDefault()
+      exitGuide()
     }
     return
   }
@@ -207,6 +349,7 @@ onMounted(() => {
     changed, viewChanged, sound: audio.play,
   })
   hasRecording.value = !!progress?.moves.length
+  checkFormula(progress?.moves ?? [])
   window.addEventListener('keydown', shortcuts)
   window.addEventListener('keydown', unlockSound, true)
   window.addEventListener('pointerdown', unlockSound, true)
@@ -214,12 +357,13 @@ onMounted(() => {
   window.addEventListener('pagehide', saveProgress)
   document.addEventListener('visibilitychange', visibilityChanged)
   autosave = setInterval(() => {
-    if (game.running && !game.replaying) saveProgress()
+    if (game.running && !game.replaying && !game.guide) saveProgress()
   }, 1000)
 })
 onBeforeUnmount(() => {
   saveProgress()
   engine?.destroy()
+  worker?.terminate()
   audio.dispose()
   clearInterval(interval)
   clearInterval(autosave)
@@ -251,16 +395,20 @@ onBeforeUnmount(() => {
       </div>
       <span class="label">三阶魔方</span>
       <nav aria-label="游戏选项">
-        <button title="历史成绩" aria-label="历史成绩" :disabled="!!game.replaying" @click="panel('历史成绩')">
+        <button title="高级功能" aria-label="高级功能"
+          :disabled="unsupported || game.busy || !!game.replaying || !!game.guide" @click="openAdvanced">
+          <Sparkles />
+        </button>
+        <button title="历史成绩" aria-label="历史成绩" :disabled="!!game.replaying || !!game.guide" @click="panel('历史成绩')">
           <History />
         </button>
-        <button title="设置" aria-label="设置" :disabled="!!game.replaying" @click="panel('设置')">
+        <button title="设置" aria-label="设置" :disabled="!!game.replaying || !!game.guide" @click="panel('设置')">
           <Settings2 />
         </button>
         <button
           title="操作指南"
           aria-label="操作指南"
-          :disabled="!!game.replaying"
+          :disabled="!!game.replaying || !!game.guide"
           @click="panel('操作指南')"
         >
           <CircleHelp />
@@ -285,7 +433,11 @@ onBeforeUnmount(() => {
         aria-label="三阶魔方，拖动色块转层，拖动空白区域改变视角"
       ></canvas>
       <div class="score">
-        <template v-if="game.replaying">
+        <template v-if="game.guide">
+          <div v-if="!game.guide.loading" class="time">{{ game.guide.index }}<small> / {{ game.guide.steps.length }}</small></div>
+          <div class="stats"><i />{{ game.guide.mode === 'auto' ? '自动求解' : '逐步还原教学' }}</div>
+        </template>
+        <template v-else-if="game.replaying">
           <div class="time">{{ game.replaying.index }}<small> / {{ game.replaying.total }}</small></div>
           <div class="stats"><i />{{ status }}</div>
         </template>
@@ -296,13 +448,27 @@ onBeforeUnmount(() => {
           </div>
         </template>
       </div>
-      <aside v-if="!game.replaying">
+      <aside v-if="!game.replaying && !game.guide">
         <button title="放大" aria-label="放大" @click="act('in')"><Plus /></button>
         <button title="缩小" aria-label="缩小" @click="act('out')"><Minus /></button>
         <button title="视角复位（V）" aria-label="视角复位" @click="act('view')"><Scan /></button>
       </aside>
       <footer>
-        <div v-if="game.replaying" class="bar">
+        <div v-if="game.guide" class="guide-controls">
+          <p v-if="game.guide.loading" role="status">正在计算还原步骤…</p>
+          <p v-else-if="!guideStep" role="status">还原完成</p>
+          <p v-else class="guide-turn" aria-live="polite">
+            <strong>{{ guideStep.symbol }}</strong> {{ guideStep.description }}
+          </p>
+          <div class="guide-buttons">
+            <template v-if="game.guide.mode === 'teaching' && !game.guide.loading">
+              <button :disabled="game.busy || game.guide.index === 0" @click="teachStep(true)"><ChevronLeft />上一步</button>
+              <button class="primary" :disabled="game.busy || !guideStep" @click="teachStep(false)">下一步<ChevronRight /></button>
+            </template>
+            <button :disabled="game.guide.stopping" @click="exitGuide">{{ guideStep || game.guide.loading ? '退出' : '完成' }}</button>
+          </div>
+        </div>
+        <div v-else-if="game.replaying" class="bar">
           <button ref="stopButton" class="primary" @click="stopReplay"><Square />结束回放</button>
         </div>
         <template v-else>
@@ -317,7 +483,13 @@ onBeforeUnmount(() => {
               <Play /><span>回放</span>
             </button>
           </div>
-          <div class="tips">
+          <div v-if="activeFormula && formulaCheck" class="practice-note" aria-live="polite">
+            <strong>{{ activeFormula.name }}</strong>
+            <span v-if="formulaCheck.complete">练习完成</span>
+            <span v-else-if="formulaCheck.wrong">转动有误，撤销后继续</span>
+            <span v-else>下一步 <b>{{ activeFormula.steps[formulaCheck.index].symbol }}</b> · {{ formulaCheck.index }} / {{ activeFormula.steps.length }}</span>
+          </div>
+          <div v-else class="tips">
             <Hand />拖动色块转层<span></span><MousePointer2 />拖动空白处切换视角
           </div>
         </template>
@@ -395,7 +567,26 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </template>
-      <div v-else-if="game.panel === '完成还原'" class="result">
+      <template v-else-if="game.panel === '高级功能'">
+        <div class="advanced-options">
+          <button @click="startSolution('auto')">自动求解</button>
+          <button @click="startSolution('teaching')">分步骤还原教学</button>
+          <button @click="panel('魔方公式练习')">魔方公式练习</button>
+          <button @click="editPosition">自定义魔方状态</button>
+        </div>
+        <p v-if="advancedMessage" role="status">{{ advancedMessage }}</p>
+      </template>
+      <template v-else-if="game.panel === '魔方公式练习'">
+        <p>选择公式后，魔方会摆到对应的练习起点。跟随提示，用手势或键盘逐步转动。</p>
+        <div class="advanced-options">
+          <button v-for="formula in formulas" :key="formula.id" @click="startPractice(formula)">
+            <span>{{ formula.name }}</span><code>{{ formula.algorithm }}</code>
+          </button>
+        </div>
+      </template>
+      <CubeEditor v-else-if="game.panel === '自定义魔方状态'"
+        :initial="editorInitial" :colors="settings.colors" @apply="applyPosition" />
+      <div v-else-if="game.panel === '完成还原' || game.panel === '公式练习完成'" class="result">
         <div class="confetti" aria-hidden="true">
           <i v-for="i in 24" :key="i" :style="confettiStyle(i)"></i>
         </div>
@@ -403,7 +594,7 @@ onBeforeUnmount(() => {
         <p>{{ displayTime(game.elapsed) }} · {{ game.steps }} 步</p>
         <div class="result-actions">
           <button @click="playRecording()"><Play />回放本局</button>
-          <button class="primary" @click="newGame">再来一局</button>
+          <button class="primary" @click="newGame">{{ game.panel === '公式练习完成' ? '重练公式' : '再来一局' }}</button>
         </div>
       </div>
     </dialog>

@@ -11,6 +11,7 @@ import {
   scramble,
 } from './model'
 import { cubeFromMoves, moveHistory } from './game-data'
+import { toFacelets } from './facelets'
 
 const V = T.Vector3,
   vectors = axes.map((_, i) => new V(...unit(i))),
@@ -66,7 +67,9 @@ export function mountCube(canvas, game, settings, progress, { changed, viewChang
   let moves = progress?.moves ?? []
   let history = moveHistory(moves)
   let challenge = progress?.challenge === true
-  let pieces = cubeFromMoves(opening, moves)
+  let base = progress?.base
+  let assisted = progress?.assisted === true
+  let pieces = cubeFromMoves(opening, moves, base)
   let playback
   game.steps = history.length
   game.undoable = game.running && history.length > 0
@@ -129,7 +132,7 @@ export function mountCube(canvas, game, settings, progress, { changed, viewChang
     tween,
     dead = false
   const points = new Map()
-  const blocked = () => game.busy || game.replaying || points.size || game.panel
+  const blocked = () => game.busy || game.replaying || game.guide || points.size || game.panel
   function select({ axis, layer }) {
     pieces.forEach(({ pos }, i) => {
       if (pos[axis] === layer) pivot.add(meshes[i])
@@ -172,6 +175,7 @@ export function mountCube(canvas, game, settings, progress, { changed, viewChang
         moves = []
         history = []
         challenge = false
+        if (game.finished) game.practiceId = ''
         game.finished = false
         game.elapsed = 0
       }
@@ -188,18 +192,21 @@ export function mountCube(canvas, game, settings, progress, { changed, viewChang
     moves = []
     history = []
     challenge = false
+    base = undefined
+    assisted = false
     Object.assign(game, {
       steps: 0,
       running: false,
       finished: false,
       undoable: false,
       elapsed: 0,
+      practiceId: '',
     })
     sync()
   }
 
   function snapshot() {
-    return { opening, moves, challenge, view: root.quaternion.toArray(), scale }
+    return { base, opening, moves, challenge, assisted, view: root.quaternion.toArray(), scale }
   }
 
   function stopReplay() {
@@ -216,7 +223,7 @@ export function mountCube(canvas, game, settings, progress, { changed, viewChang
     if (blocked() || !recording.moves.length) return
     playback = { pieces }
     game.replaying = { index: 0, total: recording.moves.length }
-    pieces = cubeFromMoves(recording.opening)
+    pieces = cubeFromMoves(recording.opening, [], recording.base)
     sync()
 
     const next = () => {
@@ -271,6 +278,49 @@ export function mountCube(canvas, game, settings, progress, { changed, viewChang
       next()
     }
   }
+  function loadPosition({ setup = [], facelets, practiceId = '' }) {
+    if (blocked()) return
+    clear()
+    base = facelets
+    opening = setup
+    pieces = cubeFromMoves(opening, [], base)
+    game.practiceId = practiceId
+    root.quaternion.copy(home)
+    zoom(1)
+    sync()
+    changed()
+  }
+
+  function guidedStep(step, backward) {
+    const sequence = backward
+      ? [...step.moves].reverse().map((move) => ({ ...inverse(move), undo: true }))
+      : step.moves
+    assisted = true
+    game.running = false
+    game.undoable = false
+    game.practiceId = ''
+    let index = 0
+    return new Promise((resolve) => {
+      function next() {
+        const move = sequence[index++]
+        if (!move) {
+          resolve()
+          return
+        }
+        animate(move, () => {
+          if (backward) history.pop()
+          else history.push(move)
+          moves.push(move)
+          game.steps = history.length
+          game.finished = solved(pieces)
+          changed()
+          next()
+        }, 0.24)
+      }
+      next()
+    })
+  }
+
   const abort = new AbortController()
   const on = (el, key, fn) =>
     el.addEventListener(key, fn, { signal: abort.signal })
@@ -280,7 +330,7 @@ export function mountCube(canvas, game, settings, progress, { changed, viewChang
   const distance = () =>
     Math.max(1, [...points.values()][0].distanceTo([...points.values()][1]))
   on(canvas, 'pointerdown', (e) => {
-    if (game.busy || game.replaying || game.panel || e.button !== 0 || points.size >= 2) return
+    if (game.busy || game.replaying || game.guide || game.panel || e.button !== 0 || points.size >= 2) return
     canvas.setPointerCapture(e.pointerId)
     points.set(e.pointerId, point(e))
     if (points.size === 2) {
@@ -389,6 +439,11 @@ export function mountCube(canvas, game, settings, progress, { changed, viewChang
     replay,
     stopReplay,
     snapshot,
+    loadPosition,
+    guidedStep,
+    facelets: () => toFacelets(pieces),
+    isSolved: () => solved(pieces),
+    isDragging: () => points.size > 0,
     setColors(colors) {
       paints.forEach((paint, i) => paint.color.set(colors[i]))
       draw()
