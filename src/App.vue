@@ -11,6 +11,7 @@ import { notationSteps } from './facelets'
 import { formulas } from './formulas'
 import { inverse } from './model'
 import CubeEditor from './CubeEditor.vue'
+import MoveExample from './MoveExample.vue'
 
 const canvas = ref()
 const dialog = ref()
@@ -41,6 +42,8 @@ const advancedMessage = ref('')
 const activeFormula = computed(() => formulas.find(({ id }) => id === game.practiceId))
 const formulaCheck = ref(null)
 const guideStep = computed(() => game.guide?.steps[game.guide.index])
+const practiceStep = computed(() => activeFormula.value?.steps[formulaCheck.value?.index])
+const exampleStep = ref(null)
 let worker
 let engine, start, interval, viewTimer, autosave
 
@@ -102,6 +105,10 @@ function viewChanged() {
 function panel(name) {
   game.panel = name
   if (!dialog.value.open) dialog.value.showModal()
+}
+function showExample(step) {
+  exampleStep.value = step
+  panel('转法示例')
 }
 function changed(done) {
   const recording = engine.snapshot()
@@ -458,7 +465,10 @@ onBeforeUnmount(() => {
           <p v-if="game.guide.loading" role="status">正在计算还原步骤…</p>
           <p v-else-if="!guideStep" role="status">还原完成</p>
           <p v-else class="guide-turn" aria-live="polite">
-            <strong>{{ guideStep.symbol }}</strong> {{ guideStep.description }}
+            <button v-if="game.guide.mode === 'teaching'" class="move-symbol" :disabled="game.busy"
+              :aria-label="'查看 ' + guideStep.symbol + ' 转法示例'" aria-haspopup="dialog"
+              @click="showExample(guideStep)">{{ guideStep.symbol }}<CircleHelp /></button>
+            <strong v-else>{{ guideStep.symbol }}</strong> {{ guideStep.description }}
           </p>
           <div class="guide-buttons">
             <template v-if="game.guide.mode === 'teaching' && !game.guide.loading">
@@ -483,12 +493,19 @@ onBeforeUnmount(() => {
               <Play /><span>回放</span>
             </button>
           </div>
-          <div v-if="activeFormula && formulaCheck" class="practice-note" aria-live="polite">
-            <strong>{{ activeFormula.name }}</strong>
-            <span v-if="formulaCheck.complete">练习完成</span>
-            <span v-else-if="formulaCheck.wrong">转动有误，撤销后继续</span>
-            <span v-else>下一步 <b>{{ activeFormula.steps[formulaCheck.index].symbol }}</b> · {{ formulaCheck.index }} / {{ activeFormula.steps.length }}</span>
-          </div>
+          <template v-if="activeFormula && formulaCheck">
+            <button v-if="practiceStep && !formulaCheck.wrong" class="practice-note practice-example"
+              :disabled="game.busy" :aria-label="'查看 ' + practiceStep.symbol + ' 转法示例'"
+              aria-haspopup="dialog" @click="showExample(practiceStep)">
+              <strong>{{ activeFormula.name }}</strong>
+              <span>下一步 <b>{{ practiceStep.symbol }}</b> · {{ formulaCheck.index }} / {{ activeFormula.steps.length }}</span>
+              <CircleHelp />
+            </button>
+            <div v-else class="practice-note" aria-live="polite">
+              <strong>{{ activeFormula.name }}</strong>
+              <span>{{ formulaCheck.complete ? '练习完成' : '转动有误，撤销后继续' }}</span>
+            </div>
+          </template>
           <div v-else class="tips">
             <Hand />拖动色块转层<span></span><MousePointer2 />拖动空白处切换视角
           </div>
@@ -497,8 +514,12 @@ onBeforeUnmount(() => {
     </template>
     <dialog ref="dialog" aria-labelledby="panel-title" @close="closed">
       <button class="close" aria-label="关闭" @click="close"><X /></button>
-      <h2 id="panel-title">{{ game.panel }}</h2>
-      <template v-if="game.panel === '操作指南'">
+      <h2 id="panel-title">{{ game.panel }}<template v-if="game.panel === '转法示例'"> · {{ exampleStep.symbol }}</template></h2>
+      <template v-if="game.panel === '转法示例'">
+        <MoveExample :step="exampleStep" />
+        <button class="primary" @click="close">继续练习</button>
+      </template>
+      <template v-else-if="game.panel === '操作指南'">
         <p>
           点击「打乱」开始挑战，第一次有效转层开始计时。每次转层计一步，撤销会扣回一步。
         </p>

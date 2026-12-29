@@ -822,3 +822,76 @@ main[data-theme='dark'] {
     }
   }
 }
+
+.practice-example,
+.guide-turn .move-symbol {
+  pointer-events: auto;
+  box-shadow: none;
+  svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+.practice-example {
+  width: 100%;
+  height: auto;
+  min-height: 36px;
+  gap: 6px;
+  font-weight: 500;
+  span {
+    margin: 0;
+  }
+  svg {
+    flex: 0 0 auto;
+    color: var(--accent);
+  }
+}
+.guide-turn .move-symbol {
+  display: inline-flex;
+  vertical-align: middle;
+  width: auto;
+  height: 34px;
+  margin-right: 4px;
+  padding: 0 6px;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--accent);
+  font: 700 18px monospace;
+}
+.move-example {
+  figure {
+    margin: 0;
+    text-align: center;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding-bottom: 7px;
+  }
+  canvas {
+    display: block;
+    position: static;
+    width: min(100%, 280px);
+    height: auto;
+    margin: 0 auto;
+    cursor: default;
+    touch-action: auto;
+  }
+  figcaption {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  p {
+    margin: 10px 0;
+  }
+  kbd {
+    border-radius: 5px;
+    padding: 2px 5px;
+    background: var(--hover);
+  }
+}
+@media (orientation: landscape) and (max-height: 610px) {
+  .practice-example {
+    flex-wrap: wrap;
+    gap: 2px 4px;
+  }
+}
